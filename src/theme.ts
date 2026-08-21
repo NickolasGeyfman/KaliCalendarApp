@@ -6,6 +6,11 @@ export const DAYH = 24 * HOUR; // px per 24h block (1344)
 export const BLOCKS = 3; // stacked 24h blocks, enables the seamless vertical loop
 export const TOTAL_H = DAYH * BLOCKS;
 
+// Time is frozen to match the design reference exactly, rather than
+// following the live clock. 3:07 PM in 24h decimal.
+export const FROZEN_NOW_HOUR = 15 + 7 / 60;
+export const FROZEN_NOW_LABEL = '3:07';
+
 export const colors = {
   bgTop: '#14141f',
   bgMid: '#0e0e17',

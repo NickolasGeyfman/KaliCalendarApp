@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Platform, View, Text, ScrollView, StyleSheet, NativeSyntheticEvent, NativeScrollEvent } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { COLW, GUTTER_W, VISIBLE_DAYS, HOUR, DAYH, TOTAL_H, colors } from '../theme';
+import { COLW, GUTTER_W, VISIBLE_DAYS, HOUR, DAYH, TOTAL_H, FROZEN_NOW_HOUR, FROZEN_NOW_LABEL, colors } from '../theme';
 import { buildDay, hourLabels, monthLabel, DayColumn } from '../eventData';
 import { EventCard } from './EventCard';
 
@@ -22,18 +22,12 @@ export function CalendarGrid() {
   const todayRef = useRef(startOfToday());
   const [range, setRange] = useState({ start: -14, end: 14 });
   const [month, setMonth] = useState(() => monthLabel(todayRef.current, 0));
-  const [now, setNow] = useState(new Date());
   const [bodyHeight, setBodyHeight] = useState(0);
   // Exactly VISIBLE_DAYS columns must fill the available width, on any
   // screen size — so column width is measured, not a fixed constant.
   // Header cells and grid columns both read this same value, so they can
   // never drift out of sync with each other.
   const [colWidth, setColWidth] = useState(COLW);
-
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 30000);
-    return () => clearInterval(t);
-  }, []);
 
   const days = useMemo(() => {
     const arr: DayColumn[] = [];
@@ -42,8 +36,8 @@ export function CalendarGrid() {
   }, [range.start, range.end]);
   const totalWidth = days.length * colWidth;
 
-  const nowH = now.getHours() + now.getMinutes() / 60;
-  const nowAbsTop = DAYH + nowH * HOUR; // "now" sits in the middle of the 3 stacked 24h blocks
+  // Time is frozen at 3:07 to match the design reference, not the live clock.
+  const nowAbsTop = DAYH + FROZEN_NOW_HOUR * HOUR; // "now" sits in the middle of the 3 stacked 24h blocks
   const labels = useMemo(() => hourLabels(nowAbsTop, true), [nowAbsTop]);
 
   const gutterVRef = useRef<ScrollView>(null);
@@ -67,9 +61,7 @@ export function CalendarGrid() {
     initedRef.current = true;
     const indexToday = 0 - range.start;
     const x = indexToday * colWidth;
-    const n = new Date();
-    const yAbs = DAYH + (n.getHours() + n.getMinutes() / 60) * HOUR;
-    const y = Math.max(0, yAbs - bodyHeight * 0.3);
+    const y = Math.max(0, nowAbsTop - bodyHeight * 0.3);
     requestAnimationFrame(() => {
       bodyHRef.current?.scrollTo({ x, animated: false });
       headerHRef.current?.scrollTo({ x, animated: false });
@@ -79,7 +71,7 @@ export function CalendarGrid() {
       scrollYRef.current = y;
       Animated.timing(reveal, { toValue: 1, duration: 150, useNativeDriver: Platform.OS !== 'web' }).start();
     });
-  }, [bodyHeight, colWidth, range.start]);
+  }, [bodyHeight, colWidth, nowAbsTop, range.start]);
 
   // When the range grows leftward, the content shifts right under the finger —
   // compensate by nudging scrollX forward by exactly the width added.
@@ -197,9 +189,7 @@ export function CalendarGrid() {
               </Text>
             ))}
             <View style={[styles.nowPill, { top: nowAbsTop - 11 }]}>
-              <Text style={styles.nowPillText}>
-                {now.getHours() % 12 === 0 ? 12 : now.getHours() % 12}:{String(now.getMinutes()).padStart(2, '0')}
-              </Text>
+              <Text style={styles.nowPillText}>{FROZEN_NOW_LABEL}</Text>
             </View>
           </View>
         </ScrollView>
@@ -210,7 +200,7 @@ export function CalendarGrid() {
             <ScrollView ref={bodyVRef} showsVerticalScrollIndicator={false} onScroll={handleVScroll} scrollEventThrottle={16} style={{ height: bodyHeight, width: totalWidth }}>
               <View style={{ flexDirection: 'row', height: TOTAL_H, width: totalWidth }}>
                 {days.map((d) => (
-                  <View key={d.offset} style={[styles.dayColumn, { width: colWidth }]}>
+                  <View key={d.offset} style={[styles.dayColumn, { width: colWidth }, d.isToday && styles.todayColumn]}>
                     {Array.from({ length: 72 }).map((_, i) => (
                       <View key={i} style={[styles.gridLine, { top: i * HOUR }]} />
                     ))}
@@ -258,6 +248,7 @@ const styles = StyleSheet.create({
   nowPill: { position: 'absolute', left: 2, backgroundColor: '#fff', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
   nowPillText: { color: '#000', fontSize: 13, fontWeight: '700' },
   dayColumn: { height: TOTAL_H, borderLeftWidth: 1, borderLeftColor: colors.gridLine }, // width set inline from colWidth
+  todayColumn: { backgroundColor: 'rgba(255,255,255,0.035)' },
   gridLine: { position: 'absolute', left: 0, right: 0, height: 1, backgroundColor: colors.gridLine },
   nowLine: { position: 'absolute', left: 0, right: 0, height: 2.5, backgroundColor: '#fff', borderRadius: 2, shadowColor: '#fff', shadowOpacity: 0.5, shadowRadius: 8, shadowOffset: { width: 0, height: 0 } },
   bottomFade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 44 },

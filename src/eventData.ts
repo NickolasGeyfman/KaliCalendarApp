@@ -1,4 +1,4 @@
-import { DAYH, HOUR, BLOCKS } from './theme';
+import { DAYH, HOUR, BLOCKS, FROZEN_NOW_HOUR } from './theme';
 
 export type EventBlock = {
   title: string;
@@ -9,7 +9,7 @@ export type EventBlock = {
   start: number; // 24h decimal
   end: number;
   twoAvatars?: boolean;
-  glow?: boolean;
+  active?: boolean; // happening right now — rendered brighter, not outlined
 };
 
 export type PositionedEvent = EventBlock & { top: number; height: number; key: string };
@@ -43,15 +43,15 @@ function mk(start: number, end: number, o: Partial<EventBlock> & { title: string
 // --- recurring weekly classes (by JS weekday, 0=Sun) ---
 const calc = (title: string): EventBlock =>
   mk(14, 15.5, { emoji: '🎲', title, time: '2–3:30 PM', loc: 'FS-120', bg: ['#4e8fd9', '#3568b8'] });
-const engLit = (): EventBlock =>
-  mk(15, 16.5, { emoji: '📚', title: 'English Lit 101', time: '3–4:30 PM', loc: 'PF-003', bg: ['#c2447e', '#a03468'] });
-const chem = (loc: string): EventBlock =>
-  mk(12.2, 13.5, { emoji: '🧪', title: 'Chem 101', time: '12–1:30 PM', loc, bg: ['#d98a4e', '#b05f3c'] });
+const engLit = (start: number, end: number, time: string): EventBlock =>
+  mk(start, end, { emoji: '📚', title: 'English Lit 101', time, loc: 'PF-003', bg: ['#c2447e', '#a03468'] });
+const psych = (loc: string): EventBlock =>
+  mk(12, 13.5, { emoji: '🧠', title: 'Intro to Psychology 101', time: '12–1:30 PM', loc, bg: ['#d98a4e', '#b05f3c'] });
 
 const weekly: Record<number, EventBlock[]> = {
-  1: [chem('MSC-203')], // Mon
-  3: [chem('MSC-203'), calc('Calculus 1 128'), engLit()], // Wed
-  4: [chem('PF-003')], // Thu
+  1: [psych('MSC-203')], // Mon
+  3: [psych('MSC-203'), calc('Calculus 1 128'), engLit(15, 16.5, '3–4:30 PM')], // Wed
+  4: [engLit(12, 13.5, '12–1:30 PM')], // Thu
   5: [calc('Calculus I 128')], // Fri
 };
 
@@ -83,7 +83,10 @@ function eventsForOffset(today: Date, offset: number): EventBlock[] {
   const wd = d.getDay();
   const events = [...(weekly[wd] || []), ...(oneOffs[offset] || [])];
   if (offset === 0) {
-    return events.map((e) => (e.title.startsWith('Calculus') ? { ...e, glow: true } : e));
+    // "Active" = whichever event covers the frozen now-time on today's
+    // column — not hardcoded to a specific class, so it stays correct if
+    // the schedule or the frozen time ever changes.
+    return events.map((e) => ({ ...e, active: FROZEN_NOW_HOUR >= e.start && FROZEN_NOW_HOUR < e.end }));
   }
   return events;
 }

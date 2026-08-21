@@ -6,14 +6,11 @@ import { ClockIcon, PinIcon } from '../icons';
 
 export function EventCard({ ev }: { ev: PositionedEvent }) {
   return (
-    <LinearGradient
-      colors={ev.bg}
-      style={[
-        styles.card,
-        { top: ev.top, height: Math.max(ev.height, 0) },
-        ev.glow && styles.glow,
-      ]}
-    >
+    <LinearGradient colors={ev.bg} style={[styles.card, { top: ev.top, height: Math.max(ev.height, 0) }]}>
+      {/* The event happening right now reads as brighter, not outlined —
+          a low-opacity white wash sits behind the content, over the
+          gradient, rather than a border/shadow around the whole card. */}
+      {ev.active && <View style={styles.activeWash} />}
       <View style={styles.titleRow}>
         {!!ev.emoji && <Text style={styles.titleText}>{ev.emoji} </Text>}
         <Text style={styles.titleText} numberOfLines={2}>
@@ -53,14 +50,7 @@ const styles = StyleSheet.create({
     padding: 7,
     overflow: 'hidden',
   },
-  glow: {
-    borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.9)',
-    shadowColor: '#508cdc',
-    shadowOpacity: 0.45,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 4 },
-  },
+  activeWash: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(255,255,255,0.16)' },
   titleRow: { flexDirection: 'row', flexWrap: 'wrap' },
   titleText: { fontSize: 11, fontWeight: '700', color: '#fff', lineHeight: 14 },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
