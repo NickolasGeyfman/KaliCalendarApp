@@ -23,6 +23,6 @@ export const colors = {
   gridLine: 'rgba(255,255,255,0.06)',
   todayPill: '#7b6cf6',
   deadlinePill: '#b99d5e',
-  deadlineText: '#1a1508',
+  deadlineText: '#f2e3b3', // a lighter tint of deadlinePill's gold, not black
   inactiveIcon: '#6e6e7c',
 };

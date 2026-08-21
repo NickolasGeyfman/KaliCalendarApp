@@ -242,7 +242,7 @@ const styles = StyleSheet.create({
   dayNumBadge: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2 },
   dayNum: { fontSize: 17 },
   deadlinePill: { backgroundColor: colors.deadlinePill, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3 },
-  deadlineText: { color: colors.deadlineText, fontSize: 12, fontWeight: '700' },
+  deadlineText: { color: colors.deadlineText, fontSize: 11, fontWeight: '700' },
   bodyRow: { flexDirection: 'row', flex: 1 },
   hourLabel: { position: 'absolute', left: 0, right: 0, textAlign: 'center', fontSize: 13, fontWeight: '600', color: colors.hourLabel },
   nowPill: { position: 'absolute', left: 2, backgroundColor: '#fff', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },

@@ -50,7 +50,7 @@ const psych = (loc: string): EventBlock =>
 
 const weekly: Record<number, EventBlock[]> = {
   1: [psych('MSC-203')], // Mon
-  3: [psych('MSC-203'), calc('Calculus 1 128'), engLit(15, 16.5, '3–4:30 PM')], // Wed
+  3: [psych('MSC-203'), calc('Calculus 1 128'), engLit(16, 17.5, '4–5:30 PM')], // Wed
   4: [engLit(12, 13.5, '12–1:30 PM')], // Thu
   5: [calc('Calculus I 128')], // Fri
 };
