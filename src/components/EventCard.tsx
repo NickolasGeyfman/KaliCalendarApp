@@ -6,7 +6,10 @@ import { ClockIcon, PinIcon } from '../icons';
 
 export function EventCard({ ev }: { ev: PositionedEvent }) {
   return (
-    <LinearGradient colors={ev.bg} style={[styles.card, { top: ev.top, height: Math.max(ev.height, 0) }]}>
+    <LinearGradient
+      colors={ev.bg}
+      style={[styles.card, { top: ev.top, height: Math.max(ev.height, 0) }, !ev.active && styles.inactiveCard]}
+    >
       {/* The event happening right now reads as brighter, not outlined —
           a low-opacity white wash sits behind the content, over the
           gradient, rather than a border/shadow around the whole card. */}
@@ -51,6 +54,10 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   activeWash: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(255,255,255,0.16)' },
+  // Only the one event happening right now is at full strength — every
+  // other card is dimmed (opacity does both "dimmer" and "more
+  // transparent" here, since they're the same lever).
+  inactiveCard: { opacity: 0.72 },
   titleRow: { flexDirection: 'row', flexWrap: 'wrap' },
   titleText: { fontSize: 11, fontWeight: '700', color: '#fff', lineHeight: 14 },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },

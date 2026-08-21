@@ -8,6 +8,7 @@ import { EventCard } from './EventCard';
 const EXTEND_BY = 7; // days added when scrolling near an edge
 const H_TRIGGER = 500; // px from edge that triggers horizontal extension
 const V_TRIGGER = 400; // px from edge that triggers the vertical loop jump
+const NOW_PILL_H = 20; // fixed height so it can be centered on the exact same row as the line
 
 // Pinned to match the original design's reference date (Wed, Sept 10 2025)
 // rather than the device's real date — so the weekday/date pattern (and the
@@ -40,10 +41,16 @@ export function CalendarGrid() {
   const nowAbsTop = DAYH + FROZEN_NOW_HOUR * HOUR; // "now" sits in the middle of the 3 stacked 24h blocks
   const labels = useMemo(() => hourLabels(nowAbsTop, true), [nowAbsTop]);
 
-  const gutterVRef = useRef<ScrollView>(null);
-  const headerHRef = useRef<ScrollView>(null);
   const bodyHRef = useRef<ScrollView>(null);
   const bodyVRef = useRef<ScrollView>(null);
+  // The time gutter and day-header row are not separately-scrolled followers
+  // any more — they're plain views whose content is translated by these same
+  // two Animated.Values that drive the real scroll. Same value, same frame,
+  // same paint: nothing to fall out of sync or wobble, because there's only
+  // ever one source of truth per axis instead of two ScrollViews keeping
+  // each other in sync after the fact.
+  const scrollX = useRef(new Animated.Value(0)).current;
+  const scrollY = useRef(new Animated.Value(0)).current;
   const scrollXRef = useRef(0);
   const scrollYRef = useRef(0);
   const extendingRef = useRef(false);
@@ -64,9 +71,9 @@ export function CalendarGrid() {
     const y = Math.max(0, nowAbsTop - bodyHeight * 0.3);
     requestAnimationFrame(() => {
       bodyHRef.current?.scrollTo({ x, animated: false });
-      headerHRef.current?.scrollTo({ x, animated: false });
       bodyVRef.current?.scrollTo({ y, animated: false });
-      gutterVRef.current?.scrollTo({ y, animated: false });
+      scrollX.setValue(x);
+      scrollY.setValue(y);
       scrollXRef.current = x;
       scrollYRef.current = y;
       Animated.timing(reveal, { toValue: 1, duration: 150, useNativeDriver: Platform.OS !== 'web' }).start();
@@ -82,7 +89,7 @@ export function CalendarGrid() {
       requestAnimationFrame(() => {
         const nx = scrollXRef.current + addPx;
         bodyHRef.current?.scrollTo({ x: nx, animated: false });
-        headerHRef.current?.scrollTo({ x: nx, animated: false });
+        scrollX.setValue(nx);
         scrollXRef.current = nx;
         extendingRef.current = false;
       });
@@ -94,7 +101,6 @@ export function CalendarGrid() {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const x = contentOffset.x;
     scrollXRef.current = x;
-    headerHRef.current?.scrollTo({ x, animated: false });
 
     if (contentSize.width - x - layoutMeasurement.width < H_TRIGGER) {
       setRange((r) => ({ ...r, end: r.end + EXTEND_BY }));
@@ -113,35 +119,41 @@ export function CalendarGrid() {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const y = contentOffset.y;
     scrollYRef.current = y;
-    gutterVRef.current?.scrollTo({ y, animated: false });
 
     if (y < V_TRIGGER) {
       const ny = y + DAYH;
       bodyVRef.current?.scrollTo({ y: ny, animated: false });
-      gutterVRef.current?.scrollTo({ y: ny, animated: false });
+      scrollY.setValue(ny);
       scrollYRef.current = ny;
     } else if (contentSize.height - y - layoutMeasurement.height < V_TRIGGER) {
       const ny = y - DAYH;
       bodyVRef.current?.scrollTo({ y: ny, animated: false });
-      gutterVRef.current?.scrollTo({ y: ny, animated: false });
+      scrollY.setValue(ny);
       scrollYRef.current = ny;
     }
   };
 
+  const onHScrollEvent = Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], {
+    useNativeDriver: false, // driving a transform on plain (non-native-thread) views
+    listener: handleHScroll,
+  });
+  const onVScrollEvent = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+    useNativeDriver: false,
+    listener: handleVScroll,
+  });
+
   return (
     <View style={styles.sheet}>
       <Animated.View style={[styles.animatedFill, { opacity: reveal }]}>
-      {/* Day header row — fixed vertically, follows horizontal scroll of the body */}
+      {/* Day header row — clipped to a fixed box; its content is translated
+          by the exact same scrollX driving the grid below, so it can never
+          lag or wobble relative to it. */}
       <View style={styles.headerRow}>
         <View style={styles.monthCell}>
           <Text style={styles.monthText}>{month}</Text>
         </View>
-        {/* scrollEnabled={false} would look right but silently breaks
-            scrollTo() on web (it drops the DOM scroll container entirely) —
-            stay genuinely scrollable and just block user touch instead, so
-            this only ever moves when the body's scroll drives it. */}
-        <ScrollView ref={headerHRef} horizontal showsHorizontalScrollIndicator={false} style={styles.followerScroller}>
-          <View style={{ flexDirection: 'row' }}>
+        <View style={styles.headerClip}>
+          <Animated.View style={{ flexDirection: 'row', transform: [{ translateX: Animated.multiply(scrollX, -1) }] }}>
             {days.map((d) => (
               <View key={d.offset} style={[styles.dayHeaderCell, { width: colWidth }]}>
                 <View style={styles.dayHeaderTop}>
@@ -157,11 +169,11 @@ export function CalendarGrid() {
                 )}
               </View>
             ))}
-          </View>
-        </ScrollView>
+          </Animated.View>
+        </View>
       </View>
 
-      {/* Body: sticky time gutter + 2D-scrollable grid */}
+      {/* Body: time gutter + 2D-scrollable grid */}
       <View
         style={styles.bodyRow}
         onLayout={(e) => {
@@ -170,50 +182,73 @@ export function CalendarGrid() {
           setColWidth((width - GUTTER_W) / VISIBLE_DAYS);
         }}
       >
-        {/* ScrollView applies its own flexGrow/flexShrink to its own
-            container on web, so placed directly beside another ScrollView
-            (the body) the two silently compete for width and this one
-            loses. Wrapping it in a plain, non-flexible View at the fixed
-            width sidesteps that entirely. */}
-        <View style={{ width: GUTTER_W, height: bodyHeight }}>
-        <ScrollView ref={gutterVRef} showsVerticalScrollIndicator={false} style={styles.followerScroller}>
-          {/* Explicit width is required here too: absolutely-positioned
-              children (the hour labels below) can't resolve left:0/right:0
-              against a parent whose own width is only implied by absolute
-              content — without this, every label collapses to zero width
-              and wraps one character per line. */}
-          <View style={{ height: TOTAL_H, width: GUTTER_W }}>
+        {/* Gutter: same deal as the header — clipped box, content translated
+            by the same scrollY the grid itself scrolls with. */}
+        <View style={{ width: GUTTER_W, height: bodyHeight, overflow: 'hidden' }}>
+          <Animated.View style={{ height: TOTAL_H, width: GUTTER_W, transform: [{ translateY: Animated.multiply(scrollY, -1) }] }}>
             {labels.map((l, i) => (
               <Text key={i} numberOfLines={1} style={[styles.hourLabel, { top: l.top }]}>
                 {l.label}
               </Text>
             ))}
-            <View style={[styles.nowPill, { top: nowAbsTop - 11 }]}>
+            {/* Flush against the gutter's right edge, at the same vertical
+                center as the now-line in the grid, so the two visually
+                connect into one shape instead of floating apart. */}
+            <View style={[styles.nowPill, { top: nowAbsTop - NOW_PILL_H / 2 }]}>
               <Text style={styles.nowPillText}>{FROZEN_NOW_LABEL}</Text>
             </View>
-          </View>
-        </ScrollView>
+          </Animated.View>
         </View>
 
-        <ScrollView ref={bodyHRef} horizontal showsHorizontalScrollIndicator={false} onScroll={handleHScroll} scrollEventThrottle={16} style={{ height: bodyHeight }}>
+        <Animated.ScrollView
+          ref={bodyHRef}
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          onScroll={onHScrollEvent}
+          scrollEventThrottle={1}
+          snapToInterval={colWidth}
+          decelerationRate="fast"
+          disableIntervalMomentum
+          // snapToInterval is the correct, standard RN prop and is enough on
+          // native iOS/Android — but on web, react-native-web doesn't
+          // translate it into real CSS scroll-snap (confirmed: computed
+          // style stayed scroll-snap-type:none with only the RN prop set).
+          // Force the actual CSS property as a web-only fallback so
+          // dragging genuinely snaps in the browser/Expo-web preview too.
+          style={[{ height: bodyHeight }, Platform.OS === 'web' && ({ scrollSnapType: 'x mandatory' } as any)]}
+        >
           <View style={{ width: totalWidth }}>
-            <ScrollView ref={bodyVRef} showsVerticalScrollIndicator={false} onScroll={handleVScroll} scrollEventThrottle={16} style={{ height: bodyHeight, width: totalWidth }}>
+            <Animated.ScrollView
+              ref={bodyVRef}
+              showsVerticalScrollIndicator={false}
+              onScroll={onVScrollEvent}
+              scrollEventThrottle={1}
+              style={{ height: bodyHeight, width: totalWidth }}
+            >
               <View style={{ flexDirection: 'row', height: TOTAL_H, width: totalWidth }}>
                 {days.map((d) => (
-                  <View key={d.offset} style={[styles.dayColumn, { width: colWidth }, d.isToday && styles.todayColumn]}>
+                  <View
+                    key={d.offset}
+                    style={[
+                      styles.dayColumn,
+                      { width: colWidth },
+                      d.isToday && styles.todayColumn,
+                      Platform.OS === 'web' && ({ scrollSnapAlign: 'start' } as any),
+                    ]}
+                  >
                     {Array.from({ length: 72 }).map((_, i) => (
                       <View key={i} style={[styles.gridLine, { top: i * HOUR }]} />
                     ))}
                     {d.events.map((ev) => (
                       <EventCard key={ev.key} ev={ev} />
                     ))}
-                    {d.isToday && <View style={[styles.nowLine, { top: nowAbsTop - 1 }]} />}
+                    {d.isToday && <View style={[styles.nowLine, { top: nowAbsTop - 1.25 }]} />}
                   </View>
                 ))}
               </View>
-            </ScrollView>
+            </Animated.ScrollView>
           </View>
-        </ScrollView>
+        </Animated.ScrollView>
       </View>
       </Animated.View>
 
@@ -232,8 +267,8 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   animatedFill: { flex: 1 },
-  followerScroller: { flex: 1, pointerEvents: 'none' },
   headerRow: { flexDirection: 'row', backgroundColor: colors.sheet, zIndex: 2 },
+  headerClip: { flex: 1, overflow: 'hidden' },
   monthCell: { width: GUTTER_W, alignItems: 'center', paddingTop: 16 },
   monthText: { fontSize: 18, fontWeight: '600', color: '#e8e8f0' },
   dayHeaderCell: { alignItems: 'center', paddingTop: 16, gap: 7 }, // width set inline from colWidth
@@ -245,7 +280,17 @@ const styles = StyleSheet.create({
   deadlineText: { color: colors.deadlineText, fontSize: 11, fontWeight: '700' },
   bodyRow: { flexDirection: 'row', flex: 1 },
   hourLabel: { position: 'absolute', left: 0, right: 0, textAlign: 'center', fontSize: 13, fontWeight: '600', color: colors.hourLabel },
-  nowPill: { position: 'absolute', left: 2, backgroundColor: '#fff', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  nowPill: {
+    position: 'absolute',
+    right: 0,
+    height: NOW_PILL_H,
+    minWidth: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+    backgroundColor: '#fff',
+    borderRadius: 999,
+  },
   nowPillText: { color: '#000', fontSize: 13, fontWeight: '700' },
   dayColumn: { height: TOTAL_H, borderLeftWidth: 1, borderLeftColor: colors.gridLine }, // width set inline from colWidth
   todayColumn: { backgroundColor: 'rgba(255,255,255,0.035)' },
