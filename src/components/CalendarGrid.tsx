@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Platform, View, Text, ScrollView, StyleSheet, NativeSyntheticEvent, NativeScrollEvent } from 'react-native';
+import { Animated, Easing, Platform, View, Text, ScrollView, StyleSheet, NativeSyntheticEvent, NativeScrollEvent } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { COLW, GUTTER_W, VISIBLE_DAYS, HOUR, DAYH, TOTAL_H, FROZEN_NOW_HOUR, FROZEN_NOW_LABEL, colors } from '../theme';
 import { buildDay, hourLabels, monthLabel, DayColumn } from '../eventData';
@@ -53,6 +53,7 @@ export function CalendarGrid() {
   const scrollY = useRef(new Animated.Value(0)).current;
   const scrollXRef = useRef(0);
   const scrollYRef = useRef(0);
+  const snapAnimRef = useRef<{ anim: Animated.CompositeAnimation; listenerId: string } | null>(null);
   const extendingRef = useRef(false);
   const initedRef = useRef(false);
   const prevStartRef = useRef(range.start);
@@ -101,6 +102,10 @@ export function CalendarGrid() {
   useEffect(() => {
     return () => {
       if (hSnapTimerRef.current) clearTimeout(hSnapTimerRef.current);
+      if (snapAnimRef.current) {
+        scrollX.removeListener(snapAnimRef.current.listenerId);
+        snapAnimRef.current.anim.stop();
+      }
     };
   }, []);
 
@@ -112,21 +117,44 @@ export function CalendarGrid() {
   // browser's native snap-settle animation ran on its own compositor
   // thread, faster than the JS onScroll listener could report position
   // back to update the header's transform — which is exactly what showed
-  // up as the header lagging. Animating the snap ourselves through the
-  // same scrollTo()/onScroll pipeline that already drives the header means
-  // there's only one thing moving the scroll position, ever.
+  // up as the header lagging.
+  //
+  // The correction itself is animated by hand too, for the same reason:
+  // scrollTo({animated:true}) on web can *also* hand off to the browser's
+  // own smooth-scroll compositor animation — same failure mode again,
+  // through a different door. Instead, Animated.timing drives scrollX
+  // itself (the same value the header's transform already reads, so it
+  // glides in lockstep automatically) and a listener pushes that same
+  // per-frame value into the real ScrollView via scrollTo({animated:false})
+  // — so the "smooth" part is entirely ours to control, frame by frame,
+  // with nothing ever handed off to a native compositor.
+  const cancelSnapAnim = () => {
+    if (snapAnimRef.current) {
+      scrollX.removeListener(snapAnimRef.current.listenerId);
+      snapAnimRef.current.anim.stop();
+      snapAnimRef.current = null;
+    }
+  };
   const snapToNearestDay = (currentX: number) => {
     const snapped = Math.max(0, Math.min(Math.round(currentX / colWidth) * colWidth, totalWidth - colWidth));
     if (Math.abs(snapped - currentX) > 0.5) {
-      // animated:true on web can hand off to the browser's own smooth-scroll
-      // compositor animation — the exact same failure mode as the CSS snap
-      // this replaced (native-driven motion the JS-tracked header can't
-      // keep pace with). Snap instantly instead: it's a small, sub-column
-      // correction after deceleration already did the big motion, so the
-      // jump reads as a snap, not a cut.
-      bodyHRef.current?.scrollTo({ x: snapped, animated: false });
-      scrollX.setValue(snapped);
-      scrollXRef.current = snapped;
+      cancelSnapAnim();
+      const listenerId = scrollX.addListener(({ value }) => {
+        bodyHRef.current?.scrollTo({ x: value, animated: false });
+        scrollXRef.current = value;
+      });
+      const anim = Animated.timing(scrollX, {
+        toValue: snapped,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      });
+      snapAnimRef.current = { anim, listenerId };
+      anim.start(() => {
+        scrollX.removeListener(listenerId);
+        snapAnimRef.current = null;
+        scrollXRef.current = snapped;
+      });
     }
   };
   // onMomentumScrollEnd / onScrollEndDrag are gesture-lifecycle callbacks —
