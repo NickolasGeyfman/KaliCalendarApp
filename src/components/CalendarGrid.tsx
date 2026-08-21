@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, NativeSyntheticEvent, NativeScrollEvent } from 'react-native';
+import { Animated, Platform, View, Text, ScrollView, StyleSheet, NativeSyntheticEvent, NativeScrollEvent } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { COLW, GUTTER_W, HOUR, DAYH, TOTAL_H, colors } from '../theme';
 import { buildDay, hourLabels, monthLabel, DayColumn } from '../eventData';
@@ -47,6 +47,11 @@ export function CalendarGrid() {
   const extendingRef = useRef(false);
   const initedRef = useRef(false);
   const prevStartRef = useRef(range.start);
+  // Positioning to "today" takes a couple of frames (needs a measured layout
+  // height first). Keep the grid hidden until then so the viewer never sees
+  // it flash at the wrong scroll position (start of the date range) before
+  // it jumps.
+  const reveal = useRef(new Animated.Value(0)).current;
 
   // Initial position: land on today, current time in the upper third of the view.
   useEffect(() => {
@@ -64,6 +69,7 @@ export function CalendarGrid() {
       gutterVRef.current?.scrollTo({ y, animated: false });
       scrollXRef.current = x;
       scrollYRef.current = y;
+      Animated.timing(reveal, { toValue: 1, duration: 150, useNativeDriver: Platform.OS !== 'web' }).start();
     });
   }, [bodyHeight, range.start]);
 
@@ -124,6 +130,7 @@ export function CalendarGrid() {
 
   return (
     <View style={styles.sheet}>
+      <Animated.View style={[styles.animatedFill, { opacity: reveal }]}>
       {/* Day header row — fixed vertically, follows horizontal scroll of the body */}
       <View style={styles.headerRow}>
         <View style={styles.monthCell}>
@@ -187,6 +194,7 @@ export function CalendarGrid() {
           </View>
         </ScrollView>
       </View>
+      </Animated.View>
 
       <LinearGradient colors={['transparent', colors.tabBar]} style={styles.bottomFade} pointerEvents="none" />
     </View>
@@ -202,6 +210,7 @@ const styles = StyleSheet.create({
     marginTop: 6,
     overflow: 'hidden',
   },
+  animatedFill: { flex: 1 },
   headerRow: { flexDirection: 'row', backgroundColor: colors.sheet, zIndex: 2 },
   monthCell: { width: GUTTER_W, alignItems: 'center', paddingTop: 16 },
   monthText: { fontSize: 18, fontWeight: '600', color: '#e8e8f0' },
