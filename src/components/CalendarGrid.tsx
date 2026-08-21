@@ -9,10 +9,13 @@ const EXTEND_BY = 7; // days added when scrolling near an edge
 const H_TRIGGER = 500; // px from edge that triggers horizontal extension
 const V_TRIGGER = 400; // px from edge that triggers the vertical loop jump
 
+// Pinned to match the original design's reference date (Wed, Sept 10 2025)
+// rather than the device's real date — so the weekday/date pattern (and the
+// recurring class schedule that depends on it) always matches the mockup.
+// The "now" line still ticks with the real live clock below; only the day
+// itself is fixed.
 function startOfToday() {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
+  return new Date(2025, 8, 10);
 }
 
 export function CalendarGrid() {
