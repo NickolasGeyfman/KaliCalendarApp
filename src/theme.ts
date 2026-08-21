@@ -1,5 +1,6 @@
-export const COLW = 116; // width of a day column
-export const GUTTER_W = 46; // width of the time gutter
+export const COLW = 116; // fallback/initial day-column width, before the real width is measured — see CalendarGrid's colWidth
+export const VISIBLE_DAYS = 3; // exactly this many day columns must fit the screen width, always
+export const GUTTER_W = 52; // width of the time gutter — must fit "12 PM" on one line
 export const HOUR = 56; // px per hour
 export const DAYH = 24 * HOUR; // px per 24h block (1344)
 export const BLOCKS = 3; // stacked 24h blocks, enables the seamless vertical loop
