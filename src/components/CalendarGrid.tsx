@@ -115,6 +115,41 @@ export function CalendarGrid() {
     setMonth((prev) => (prev === m ? prev : m));
   };
 
+  // Snapping is done by hand rather than via snapToInterval / CSS
+  // scroll-snap: on web, scroll-snap-type only recognizes *direct* children
+  // of the scrolling element as snap points, and the day columns are nested
+  // two levels deeper (inside the vertical scroller) — so that CSS was
+  // inert. Worse, once it *was* wired up correctly in an earlier pass, the
+  // browser's native snap-settle animation ran on its own compositor
+  // thread, faster than the JS onScroll listener could report position
+  // back to update the header's transform — which is exactly what showed
+  // up as the header lagging. Animating the snap ourselves through the
+  // same scrollTo()/onScroll pipeline that already drives the header means
+  // there's only one thing moving the scroll position, ever.
+  const snapToNearestDay = (currentX: number) => {
+    const snapped = Math.max(0, Math.min(Math.round(currentX / colWidth) * colWidth, totalWidth - colWidth));
+    if (Math.abs(snapped - currentX) > 0.5) {
+      // animated:true on web can hand off to the browser's own smooth-scroll
+      // compositor animation — the exact same failure mode as the CSS snap
+      // this replaced (native-driven motion the JS-tracked header can't
+      // keep pace with). Snap instantly instead: it's a small, sub-column
+      // correction after deceleration already did the big motion, so the
+      // jump reads as a snap, not a cut.
+      bodyHRef.current?.scrollTo({ x: snapped, animated: false });
+      scrollX.setValue(snapped);
+      scrollXRef.current = snapped;
+    }
+  };
+  const handleMomentumScrollEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    snapToNearestDay(e.nativeEvent.contentOffset.x);
+  };
+  const handleScrollEndDrag = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    // If the release had almost no velocity, no momentum phase — and thus
+    // no onMomentumScrollEnd — will follow, so snap right here instead.
+    const vx = (e.nativeEvent as unknown as { velocity?: { x: number } }).velocity?.x ?? 0;
+    if (Math.abs(vx) < 0.05) snapToNearestDay(e.nativeEvent.contentOffset.x);
+  };
+
   const handleVScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const y = contentOffset.y;
@@ -206,16 +241,10 @@ export function CalendarGrid() {
           showsHorizontalScrollIndicator={false}
           onScroll={onHScrollEvent}
           scrollEventThrottle={1}
-          snapToInterval={colWidth}
+          onMomentumScrollEnd={handleMomentumScrollEnd}
+          onScrollEndDrag={handleScrollEndDrag}
           decelerationRate="fast"
-          disableIntervalMomentum
-          // snapToInterval is the correct, standard RN prop and is enough on
-          // native iOS/Android — but on web, react-native-web doesn't
-          // translate it into real CSS scroll-snap (confirmed: computed
-          // style stayed scroll-snap-type:none with only the RN prop set).
-          // Force the actual CSS property as a web-only fallback so
-          // dragging genuinely snaps in the browser/Expo-web preview too.
-          style={[{ height: bodyHeight }, Platform.OS === 'web' && ({ scrollSnapType: 'x mandatory' } as any)]}
+          style={{ height: bodyHeight }}
         >
           <View style={{ width: totalWidth }}>
             <Animated.ScrollView
@@ -227,15 +256,7 @@ export function CalendarGrid() {
             >
               <View style={{ flexDirection: 'row', height: TOTAL_H, width: totalWidth }}>
                 {days.map((d) => (
-                  <View
-                    key={d.offset}
-                    style={[
-                      styles.dayColumn,
-                      { width: colWidth },
-                      d.isToday && styles.todayColumn,
-                      Platform.OS === 'web' && ({ scrollSnapAlign: 'start' } as any),
-                    ]}
-                  >
+                  <View key={d.offset} style={[styles.dayColumn, { width: colWidth }, d.isToday && styles.todayColumn]}>
                     {Array.from({ length: 72 }).map((_, i) => (
                       <View key={i} style={[styles.gridLine, { top: i * HOUR }]} />
                     ))}
