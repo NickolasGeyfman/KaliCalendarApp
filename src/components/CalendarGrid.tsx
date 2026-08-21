@@ -54,6 +54,14 @@ export function CalendarGrid() {
   const scrollXRef = useRef(0);
   const scrollYRef = useRef(0);
   const snapAnimRef = useRef<{ anim: Animated.CompositeAnimation; listenerId: string } | null>(null);
+  // While the snap-correction animation owns scrollX, the normal per-scroll
+  // mirroring below must back off — otherwise every scrollTo() the
+  // animation issues re-enters onScroll, which would setValue() the *same*
+  // Animated.Value the animation is actively interpolating, fighting it on
+  // every single frame. That fight is what actually caused the "10 second"
+  // animation: not a wrong duration, but Animated.timing endlessly
+  // re-chasing a target that kept getting yanked out from under it.
+  const isSnapAnimatingRef = useRef(false);
   const extendingRef = useRef(false);
   const initedRef = useRef(false);
   const prevStartRef = useRef(range.start);
@@ -134,11 +142,13 @@ export function CalendarGrid() {
       snapAnimRef.current.anim.stop();
       snapAnimRef.current = null;
     }
+    isSnapAnimatingRef.current = false;
   };
   const snapToNearestDay = (currentX: number) => {
     const snapped = Math.max(0, Math.min(Math.round(currentX / colWidth) * colWidth, totalWidth - colWidth));
     if (Math.abs(snapped - currentX) > 0.5) {
       cancelSnapAnim();
+      isSnapAnimatingRef.current = true;
       const listenerId = scrollX.addListener(({ value }) => {
         bodyHRef.current?.scrollTo({ x: value, animated: false });
         scrollXRef.current = value;
@@ -153,6 +163,7 @@ export function CalendarGrid() {
       anim.start(() => {
         scrollX.removeListener(listenerId);
         snapAnimRef.current = null;
+        isSnapAnimatingRef.current = false;
         scrollXRef.current = snapped;
       });
     }
@@ -184,6 +195,11 @@ export function CalendarGrid() {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const x = contentOffset.x;
     scrollXRef.current = x;
+    // Don't touch scrollX while the snap animation owns it — see
+    // isSnapAnimatingRef above. Every scrollTo() that animation issues
+    // loops back through here; skipping the write is what keeps this from
+    // fighting Animated.timing for control of the same value.
+    if (!isSnapAnimatingRef.current) scrollX.setValue(x);
     scheduleSnap(x);
 
     if (contentSize.width - x - layoutMeasurement.width < H_TRIGGER) {
@@ -203,6 +219,7 @@ export function CalendarGrid() {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const y = contentOffset.y;
     scrollYRef.current = y;
+    scrollY.setValue(y);
 
     if (y < V_TRIGGER) {
       const ny = y + DAYH;
@@ -216,15 +233,6 @@ export function CalendarGrid() {
       scrollYRef.current = ny;
     }
   };
-
-  const onHScrollEvent = Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], {
-    useNativeDriver: false, // driving a transform on plain (non-native-thread) views
-    listener: handleHScroll,
-  });
-  const onVScrollEvent = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
-    useNativeDriver: false,
-    listener: handleVScroll,
-  });
 
   return (
     <View style={styles.sheet}>
@@ -288,7 +296,7 @@ export function CalendarGrid() {
           ref={bodyHRef}
           horizontal
           showsHorizontalScrollIndicator={false}
-          onScroll={onHScrollEvent}
+          onScroll={handleHScroll}
           scrollEventThrottle={1}
           onMomentumScrollEnd={handleMomentumScrollEnd}
           onScrollEndDrag={handleScrollEndDrag}
@@ -299,7 +307,7 @@ export function CalendarGrid() {
             <Animated.ScrollView
               ref={bodyVRef}
               showsVerticalScrollIndicator={false}
-              onScroll={onVScrollEvent}
+              onScroll={handleVScroll}
               scrollEventThrottle={1}
               style={{ height: bodyHeight, width: totalWidth }}
             >
