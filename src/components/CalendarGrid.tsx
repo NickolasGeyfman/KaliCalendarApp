@@ -5,6 +5,7 @@ import { COLW, GUTTER_W, VISIBLE_DAYS, HOUR, DAYH, TOTAL_H, FROZEN_NOW_HOUR, FRO
 import { buildDay, hourLabels, monthLabel, DayColumn } from '../eventData';
 import { EventCard } from './EventCard';
 
+const IS_WEB = Platform.OS === 'web';
 const EXTEND_BY = 7; // days added when scrolling near an edge
 const H_TRIGGER = 500; // px from edge that triggers horizontal extension
 const V_TRIGGER = 400; // px from edge that triggers the vertical loop jump
@@ -54,6 +55,13 @@ export function CalendarGrid() {
   const scrollXRef = useRef(0);
   const scrollYRef = useRef(0);
   const snapAnimRef = useRef<number | null>(null); // requestAnimationFrame id
+  // Whether a finger is actively down on each axis (native only — web never
+  // fires the drag-lifecycle callbacks for wheel/trackpad scrolling). Any
+  // programmatic scrollTo() while a finger is down CANCELS the gesture on
+  // iOS, so everything that repositions the scroll (loop jumps, extension
+  // compensation) must wait until the finger lifts.
+  const hDraggingRef = useRef(false);
+  const vDraggingRef = useRef(false);
   const extendingRef = useRef(false);
   const initedRef = useRef(false);
   const prevStartRef = useRef(range.start);
@@ -106,33 +114,39 @@ export function CalendarGrid() {
     };
   }, []);
 
-  // Snapping is done by hand rather than via snapToInterval / CSS
-  // scroll-snap: on web, scroll-snap-type only recognizes *direct* children
-  // of the scrolling element as snap points, and the day columns are nested
-  // two levels deeper (inside the vertical scroller) — so that CSS was
-  // inert. Worse, once it *was* wired up correctly in an earlier pass, the
-  // browser's native snap-settle animation ran on its own compositor
-  // thread, faster than the JS onScroll listener could report position
-  // back to update the header's transform — which is exactly what showed
-  // up as the header lagging.
+  // ---------------------------------------------------------------------
+  // PLATFORM SPLIT. The web preview and a real phone need opposite
+  // mechanics, and mixing them is what previously froze native scrolling:
   //
-  // The correction glides via a plain requestAnimationFrame loop that only
-  // ever calls the real scrollTo() — it never touches the scrollX
-  // Animated.Value directly. scrollX stays owned exclusively by
-  // Animated.event (below), exactly as it is for ordinary user scrolling,
-  // so the header/gutter follow the correction through the same already-
-  // working path instead of a second, competing one. (An earlier version
-  // drove scrollX itself via Animated.timing in parallel with
-  // Animated.event's continuous writes — two things fighting for control
-  // of the same value on every frame, which is what stretched a 220ms
-  // animation out to ~10 seconds. Single-writer fixes it for good.)
+  //  * NATIVE: day-snapping is handled by the ScrollView's own built-in
+  //    snapToInterval (declared on the element below) — fully native,
+  //    zero JS involvement, can't fight the gesture. The JS snap glide
+  //    below is therefore web-only. Likewise, any programmatic scrollTo()
+  //    while a finger is down CANCELS the touch gesture on iOS — so the
+  //    vertical loop-jump and the leftward-extension compensation are
+  //    deferred until the finger lifts (the 24h blocks are identical, so
+  //    a deferred jump is visually invisible).
+  //
+  //  * WEB: react-native-web ignores snapToInterval, and wheel/trackpad
+  //    scrolling never fires the drag-lifecycle callbacks — so web uses a
+  //    debounced settle-detector plus a rAF glide, and (since setting
+  //    scroll position mid-scroll is seamless in a browser) performs loop
+  //    jumps immediately in onScroll, as it always did.
+  // ---------------------------------------------------------------------
+
   const cancelSnapAnim = () => {
     if (snapAnimRef.current) {
       cancelAnimationFrame(snapAnimRef.current);
       snapAnimRef.current = null;
     }
   };
+
+  // Web-only JS snap glide. The rAF loop only ever calls the real
+  // scrollTo() — it never touches the scrollX Animated.Value directly, so
+  // Animated.event stays the single writer and the header follows the
+  // glide through the same path as ordinary scrolling.
   const snapToNearestDay = (currentX: number) => {
+    if (!IS_WEB) return; // native snaps via snapToInterval on the element
     const snapped = Math.max(0, Math.min(Math.round(currentX / colWidth) * colWidth, totalWidth - colWidth));
     const distance = snapped - currentX;
     if (Math.abs(distance) > 0.5) {
@@ -153,42 +167,19 @@ export function CalendarGrid() {
       snapAnimRef.current = requestAnimationFrame(step);
     }
   };
-  // onMomentumScrollEnd / onScrollEndDrag are gesture-lifecycle callbacks —
-  // reliable for a real touch drag on native. A trackpad/mouse wheel
-  // scroll on web doesn't fire a "drag" at all, so those callbacks never
-  // run there — that's why the snap looked like it did nothing when first
-  // tested via wheel-scroll on the web preview. The debounced "no new
-  // scroll events for a bit" timer below covers web instead.
-  //
-  // Critically, these two mechanisms must be mutually exclusive, not
-  // layered as "primary + bonus": on native, a single real swipe fires
-  // BOTH onMomentumScrollEnd *and*, shortly after (since every onScroll
-  // during the swipe keeps resetting it), the debounce timer — each
-  // independently calls snapToNearestDay, and each correction's own
-  // scrollTo() calls generate more onScroll events that reset the *other*
-  // mechanism again. That created a self-perpetuating correction loop that
-  // kept calling scrollTo() and fighting the next real touch — which is
-  // what showed up as "can't scroll back at all." Gating the timer to web
-  // only removes the second, redundant trigger on native.
   const scheduleSnap = (x: number) => {
-    if (Platform.OS !== 'web') return; // native already gets a reliable signal below
+    if (!IS_WEB) return;
     if (hSnapTimerRef.current) clearTimeout(hSnapTimerRef.current);
     hSnapTimerRef.current = setTimeout(() => snapToNearestDay(x), 120);
   };
-  const handleMomentumScrollEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    snapToNearestDay(e.nativeEvent.contentOffset.x);
+
+  // Grow the day range leftward and compensate the scroll position by the
+  // width that was prepended. NEVER call while a finger is down on native.
+  const extendLeft = () => {
+    if (extendingRef.current) return;
+    extendingRef.current = true;
+    setRange((r) => ({ ...r, start: r.start - EXTEND_BY }));
   };
-  const handleScrollEndDrag = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    // If the release had almost no velocity, no momentum phase — and thus
-    // no onMomentumScrollEnd — will follow, so snap right here instead.
-    const vx = (e.nativeEvent as unknown as { velocity?: { x: number } }).velocity?.x ?? 0;
-    if (Math.abs(vx) < 0.05) snapToNearestDay(e.nativeEvent.contentOffset.x);
-  };
-  // A fresh touch always wins over a leftover correction — otherwise a
-  // still-running glide keeps calling scrollTo() every frame right through
-  // the start of the user's next drag, which is what actually fighting
-  // the user's finger feels like.
-  const handleScrollBeginDrag = () => cancelSnapAnim();
 
   const handleHScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
@@ -196,12 +187,15 @@ export function CalendarGrid() {
     scrollXRef.current = x;
     scheduleSnap(x);
 
+    // Rightward growth appends content without shifting what's on screen —
+    // no scrollTo needed, safe at any time on every platform.
     if (contentSize.width - x - layoutMeasurement.width < H_TRIGGER) {
       setRange((r) => ({ ...r, end: r.end + EXTEND_BY }));
     }
-    if (x < H_TRIGGER && !extendingRef.current) {
-      extendingRef.current = true;
-      setRange((r) => ({ ...r, start: r.start - EXTEND_BY }));
+    // Leftward growth requires a compensating scrollTo, which would kill an
+    // active native gesture — defer it to the drag-end handler there.
+    if (x < H_TRIGGER && !(hDraggingRef.current && !IS_WEB)) {
+      extendLeft();
     }
 
     const idx = Math.round(x / colWidth);
@@ -209,36 +203,68 @@ export function CalendarGrid() {
     setMonth((prev) => (prev === m ? prev : m));
   };
 
-  const handleVScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    const y = contentOffset.y;
-    scrollYRef.current = y;
+  const handleHScrollBeginDrag = () => {
+    hDraggingRef.current = true;
+    cancelSnapAnim(); // a fresh touch always wins over a leftover web glide
+  };
+  const handleHScrollEndDrag = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    hDraggingRef.current = false;
+    const x = e.nativeEvent.contentOffset.x;
+    // Run any left-extension that was deferred while the finger was down.
+    if (x < H_TRIGGER) extendLeft();
+    // Web: a near-zero-velocity release produces no momentum phase (and no
+    // onMomentumScrollEnd), so settle here. No-op on native.
+    const vx = (e.nativeEvent as unknown as { velocity?: { x: number } }).velocity?.x ?? 0;
+    if (Math.abs(vx) < 0.05) snapToNearestDay(x);
+  };
+  const handleHMomentumEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const x = e.nativeEvent.contentOffset.x;
+    if (x < H_TRIGGER) extendLeft(); // momentum can coast into the zone after release
+    snapToNearestDay(x); // web-only inside
+  };
 
-    if (y < V_TRIGGER) {
-      const ny = y + DAYH;
-      bodyVRef.current?.scrollTo({ y: ny, animated: false });
-      scrollY.setValue(ny);
-      scrollYRef.current = ny;
-    } else if (contentSize.height - y - layoutMeasurement.height < V_TRIGGER) {
-      const ny = y - DAYH;
+  // The vertical seamless-24h-loop jump. On web it runs inline from
+  // onScroll (seamless in a browser). On native it must wait for the
+  // finger to lift — scrollTo mid-gesture cancels the touch on iOS, which
+  // read as "the calendar won't move at all."
+  const doVLoopJump = (y: number, contentH: number, layoutH: number) => {
+    let ny: number | null = null;
+    if (y < V_TRIGGER) ny = y + DAYH;
+    else if (contentH - y - layoutH < V_TRIGGER) ny = y - DAYH;
+    if (ny != null) {
       bodyVRef.current?.scrollTo({ y: ny, animated: false });
       scrollY.setValue(ny);
       scrollYRef.current = ny;
     }
   };
+  const handleVScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    scrollYRef.current = contentOffset.y;
+    if (IS_WEB || !vDraggingRef.current) {
+      doVLoopJump(contentOffset.y, contentSize.height, layoutMeasurement.height);
+    }
+  };
+  const handleVScrollBeginDrag = () => {
+    vDraggingRef.current = true;
+  };
+  const handleVScrollEndDrag = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    vDraggingRef.current = false;
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    doVLoopJump(contentOffset.y, contentSize.height, layoutMeasurement.height);
+  };
 
   // scrollX/scrollY are driven exclusively through these — the single
-  // writer that keeps the header/gutter transforms perfectly in step with
-  // real scroll position, whether that position is moved by the user, by
-  // the loop-jump correction, or by the snap-correction's rAF loop above
-  // (all of which go through the *same* real ScrollView, so they all
-  // arrive here the same way).
+  // writer that keeps the header/gutter transforms in step with the real
+  // scroll position. On native the binding runs on the native UI thread
+  // (useNativeDriver), so the header/gutter move in the same frame as the
+  // grid with no JS round-trip — the only genuinely lag-free option on a
+  // phone. Web has no native driver, so it stays JS-driven there.
   const onHScrollEvent = Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], {
-    useNativeDriver: false,
+    useNativeDriver: !IS_WEB,
     listener: handleHScroll,
   });
   const onVScrollEvent = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
-    useNativeDriver: false,
+    useNativeDriver: !IS_WEB,
     listener: handleVScroll,
   });
 
@@ -305,10 +331,15 @@ export function CalendarGrid() {
           horizontal
           showsHorizontalScrollIndicator={false}
           onScroll={onHScrollEvent}
-          scrollEventThrottle={1}
-          onMomentumScrollEnd={handleMomentumScrollEnd}
-          onScrollEndDrag={handleScrollEndDrag}
-          onScrollBeginDrag={handleScrollBeginDrag}
+          scrollEventThrottle={16}
+          onScrollBeginDrag={handleHScrollBeginDrag}
+          onScrollEndDrag={handleHScrollEndDrag}
+          onMomentumScrollEnd={handleHMomentumEnd}
+          // Native snapping — the ScrollView itself settles on day
+          // boundaries with zero JS involvement. Ignored by react-native-web
+          // (verified), where the JS glide above covers it instead.
+          snapToInterval={colWidth}
+          disableIntervalMomentum
           decelerationRate="fast"
           style={{ height: bodyHeight }}
         >
@@ -317,7 +348,9 @@ export function CalendarGrid() {
               ref={bodyVRef}
               showsVerticalScrollIndicator={false}
               onScroll={onVScrollEvent}
-              scrollEventThrottle={1}
+              scrollEventThrottle={16}
+              onScrollBeginDrag={handleVScrollBeginDrag}
+              onScrollEndDrag={handleVScrollEndDrag}
               style={{ height: bodyHeight, width: totalWidth }}
             >
               <View style={{ flexDirection: 'row', height: TOTAL_H, width: totalWidth }}>
