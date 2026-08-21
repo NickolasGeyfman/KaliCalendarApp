@@ -154,15 +154,24 @@ export function CalendarGrid() {
     }
   };
   // onMomentumScrollEnd / onScrollEndDrag are gesture-lifecycle callbacks —
-  // they're reliable for a real touch drag on native, but a trackpad/mouse
-  // wheel scroll on web doesn't fire a "drag" at all, so those callbacks
-  // may never run there (this is exactly why the snap looked like it did
-  // nothing when tested via wheel-scroll on the web preview). A debounced
-  // "no new scroll events for a bit" timer, reset on every onScroll,
-  // detects settling regardless of *how* the scroll happened — wheel,
-  // trackpad, touch, or drag — so it's the primary mechanism; the gesture
-  // callbacks below are kept as an immediate-response bonus on native.
+  // reliable for a real touch drag on native. A trackpad/mouse wheel
+  // scroll on web doesn't fire a "drag" at all, so those callbacks never
+  // run there — that's why the snap looked like it did nothing when first
+  // tested via wheel-scroll on the web preview. The debounced "no new
+  // scroll events for a bit" timer below covers web instead.
+  //
+  // Critically, these two mechanisms must be mutually exclusive, not
+  // layered as "primary + bonus": on native, a single real swipe fires
+  // BOTH onMomentumScrollEnd *and*, shortly after (since every onScroll
+  // during the swipe keeps resetting it), the debounce timer — each
+  // independently calls snapToNearestDay, and each correction's own
+  // scrollTo() calls generate more onScroll events that reset the *other*
+  // mechanism again. That created a self-perpetuating correction loop that
+  // kept calling scrollTo() and fighting the next real touch — which is
+  // what showed up as "can't scroll back at all." Gating the timer to web
+  // only removes the second, redundant trigger on native.
   const scheduleSnap = (x: number) => {
+    if (Platform.OS !== 'web') return; // native already gets a reliable signal below
     if (hSnapTimerRef.current) clearTimeout(hSnapTimerRef.current);
     hSnapTimerRef.current = setTimeout(() => snapToNearestDay(x), 120);
   };
@@ -175,6 +184,11 @@ export function CalendarGrid() {
     const vx = (e.nativeEvent as unknown as { velocity?: { x: number } }).velocity?.x ?? 0;
     if (Math.abs(vx) < 0.05) snapToNearestDay(e.nativeEvent.contentOffset.x);
   };
+  // A fresh touch always wins over a leftover correction — otherwise a
+  // still-running glide keeps calling scrollTo() every frame right through
+  // the start of the user's next drag, which is what actually fighting
+  // the user's finger feels like.
+  const handleScrollBeginDrag = () => cancelSnapAnim();
 
   const handleHScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
@@ -294,6 +308,7 @@ export function CalendarGrid() {
           scrollEventThrottle={1}
           onMomentumScrollEnd={handleMomentumScrollEnd}
           onScrollEndDrag={handleScrollEndDrag}
+          onScrollBeginDrag={handleScrollBeginDrag}
           decelerationRate="fast"
           style={{ height: bodyHeight }}
         >
