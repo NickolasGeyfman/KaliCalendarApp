@@ -56,6 +56,7 @@ export function CalendarGrid() {
   const extendingRef = useRef(false);
   const initedRef = useRef(false);
   const prevStartRef = useRef(range.start);
+  const hSnapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Positioning to "today" takes a couple of frames (needs a measured layout
   // height first). Keep the grid hidden until then so the viewer never sees
   // it flash at the wrong scroll position (start of the date range) before
@@ -97,23 +98,11 @@ export function CalendarGrid() {
     prevStartRef.current = range.start;
   }, [range.start]);
 
-  const handleHScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    const x = contentOffset.x;
-    scrollXRef.current = x;
-
-    if (contentSize.width - x - layoutMeasurement.width < H_TRIGGER) {
-      setRange((r) => ({ ...r, end: r.end + EXTEND_BY }));
-    }
-    if (x < H_TRIGGER && !extendingRef.current) {
-      extendingRef.current = true;
-      setRange((r) => ({ ...r, start: r.start - EXTEND_BY }));
-    }
-
-    const idx = Math.round(x / colWidth);
-    const m = monthLabel(todayRef.current, range.start + idx);
-    setMonth((prev) => (prev === m ? prev : m));
-  };
+  useEffect(() => {
+    return () => {
+      if (hSnapTimerRef.current) clearTimeout(hSnapTimerRef.current);
+    };
+  }, []);
 
   // Snapping is done by hand rather than via snapToInterval / CSS
   // scroll-snap: on web, scroll-snap-type only recognizes *direct* children
@@ -140,6 +129,19 @@ export function CalendarGrid() {
       scrollXRef.current = snapped;
     }
   };
+  // onMomentumScrollEnd / onScrollEndDrag are gesture-lifecycle callbacks —
+  // they're reliable for a real touch drag on native, but a trackpad/mouse
+  // wheel scroll on web doesn't fire a "drag" at all, so those callbacks
+  // may never run there (this is exactly why the snap looked like it did
+  // nothing when tested via wheel-scroll on the web preview). A debounced
+  // "no new scroll events for a bit" timer, reset on every onScroll,
+  // detects settling regardless of *how* the scroll happened — wheel,
+  // trackpad, touch, or drag — so it's the primary mechanism; the gesture
+  // callbacks below are kept as an immediate-response bonus on native.
+  const scheduleSnap = (x: number) => {
+    if (hSnapTimerRef.current) clearTimeout(hSnapTimerRef.current);
+    hSnapTimerRef.current = setTimeout(() => snapToNearestDay(x), 120);
+  };
   const handleMomentumScrollEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     snapToNearestDay(e.nativeEvent.contentOffset.x);
   };
@@ -148,6 +150,25 @@ export function CalendarGrid() {
     // no onMomentumScrollEnd — will follow, so snap right here instead.
     const vx = (e.nativeEvent as unknown as { velocity?: { x: number } }).velocity?.x ?? 0;
     if (Math.abs(vx) < 0.05) snapToNearestDay(e.nativeEvent.contentOffset.x);
+  };
+
+  const handleHScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const x = contentOffset.x;
+    scrollXRef.current = x;
+    scheduleSnap(x);
+
+    if (contentSize.width - x - layoutMeasurement.width < H_TRIGGER) {
+      setRange((r) => ({ ...r, end: r.end + EXTEND_BY }));
+    }
+    if (x < H_TRIGGER && !extendingRef.current) {
+      extendingRef.current = true;
+      setRange((r) => ({ ...r, start: r.start - EXTEND_BY }));
+    }
+
+    const idx = Math.round(x / colWidth);
+    const m = monthLabel(todayRef.current, range.start + idx);
+    setMonth((prev) => (prev === m ? prev : m));
   };
 
   const handleVScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
