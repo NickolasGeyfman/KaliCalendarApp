@@ -53,15 +53,7 @@ export function CalendarGrid() {
   const scrollY = useRef(new Animated.Value(0)).current;
   const scrollXRef = useRef(0);
   const scrollYRef = useRef(0);
-  const snapAnimRef = useRef<{ anim: Animated.CompositeAnimation; listenerId: string } | null>(null);
-  // While the snap-correction animation owns scrollX, the normal per-scroll
-  // mirroring below must back off — otherwise every scrollTo() the
-  // animation issues re-enters onScroll, which would setValue() the *same*
-  // Animated.Value the animation is actively interpolating, fighting it on
-  // every single frame. That fight is what actually caused the "10 second"
-  // animation: not a wrong duration, but Animated.timing endlessly
-  // re-chasing a target that kept getting yanked out from under it.
-  const isSnapAnimatingRef = useRef(false);
+  const snapAnimRef = useRef<number | null>(null); // requestAnimationFrame id
   const extendingRef = useRef(false);
   const initedRef = useRef(false);
   const prevStartRef = useRef(range.start);
@@ -110,10 +102,7 @@ export function CalendarGrid() {
   useEffect(() => {
     return () => {
       if (hSnapTimerRef.current) clearTimeout(hSnapTimerRef.current);
-      if (snapAnimRef.current) {
-        scrollX.removeListener(snapAnimRef.current.listenerId);
-        snapAnimRef.current.anim.stop();
-      }
+      if (snapAnimRef.current) cancelAnimationFrame(snapAnimRef.current);
     };
   }, []);
 
@@ -127,45 +116,41 @@ export function CalendarGrid() {
   // back to update the header's transform — which is exactly what showed
   // up as the header lagging.
   //
-  // The correction itself is animated by hand too, for the same reason:
-  // scrollTo({animated:true}) on web can *also* hand off to the browser's
-  // own smooth-scroll compositor animation — same failure mode again,
-  // through a different door. Instead, Animated.timing drives scrollX
-  // itself (the same value the header's transform already reads, so it
-  // glides in lockstep automatically) and a listener pushes that same
-  // per-frame value into the real ScrollView via scrollTo({animated:false})
-  // — so the "smooth" part is entirely ours to control, frame by frame,
-  // with nothing ever handed off to a native compositor.
+  // The correction glides via a plain requestAnimationFrame loop that only
+  // ever calls the real scrollTo() — it never touches the scrollX
+  // Animated.Value directly. scrollX stays owned exclusively by
+  // Animated.event (below), exactly as it is for ordinary user scrolling,
+  // so the header/gutter follow the correction through the same already-
+  // working path instead of a second, competing one. (An earlier version
+  // drove scrollX itself via Animated.timing in parallel with
+  // Animated.event's continuous writes — two things fighting for control
+  // of the same value on every frame, which is what stretched a 220ms
+  // animation out to ~10 seconds. Single-writer fixes it for good.)
   const cancelSnapAnim = () => {
     if (snapAnimRef.current) {
-      scrollX.removeListener(snapAnimRef.current.listenerId);
-      snapAnimRef.current.anim.stop();
+      cancelAnimationFrame(snapAnimRef.current);
       snapAnimRef.current = null;
     }
-    isSnapAnimatingRef.current = false;
   };
   const snapToNearestDay = (currentX: number) => {
     const snapped = Math.max(0, Math.min(Math.round(currentX / colWidth) * colWidth, totalWidth - colWidth));
-    if (Math.abs(snapped - currentX) > 0.5) {
+    const distance = snapped - currentX;
+    if (Math.abs(distance) > 0.5) {
       cancelSnapAnim();
-      isSnapAnimatingRef.current = true;
-      const listenerId = scrollX.addListener(({ value }) => {
-        bodyHRef.current?.scrollTo({ x: value, animated: false });
-        scrollXRef.current = value;
-      });
-      const anim = Animated.timing(scrollX, {
-        toValue: snapped,
-        duration: 220,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: false,
-      });
-      snapAnimRef.current = { anim, listenerId };
-      anim.start(() => {
-        scrollX.removeListener(listenerId);
-        snapAnimRef.current = null;
-        isSnapAnimatingRef.current = false;
-        scrollXRef.current = snapped;
-      });
+      const duration = 220;
+      const start = Date.now();
+      const step = () => {
+        const t = Math.min(1, (Date.now() - start) / duration);
+        const eased = Easing.out(Easing.cubic)(t);
+        const x = currentX + distance * eased;
+        bodyHRef.current?.scrollTo({ x, animated: false });
+        if (t < 1) {
+          snapAnimRef.current = requestAnimationFrame(step);
+        } else {
+          snapAnimRef.current = null;
+        }
+      };
+      snapAnimRef.current = requestAnimationFrame(step);
     }
   };
   // onMomentumScrollEnd / onScrollEndDrag are gesture-lifecycle callbacks —
@@ -195,11 +180,6 @@ export function CalendarGrid() {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const x = contentOffset.x;
     scrollXRef.current = x;
-    // Don't touch scrollX while the snap animation owns it — see
-    // isSnapAnimatingRef above. Every scrollTo() that animation issues
-    // loops back through here; skipping the write is what keeps this from
-    // fighting Animated.timing for control of the same value.
-    if (!isSnapAnimatingRef.current) scrollX.setValue(x);
     scheduleSnap(x);
 
     if (contentSize.width - x - layoutMeasurement.width < H_TRIGGER) {
@@ -219,7 +199,6 @@ export function CalendarGrid() {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const y = contentOffset.y;
     scrollYRef.current = y;
-    scrollY.setValue(y);
 
     if (y < V_TRIGGER) {
       const ny = y + DAYH;
@@ -233,6 +212,21 @@ export function CalendarGrid() {
       scrollYRef.current = ny;
     }
   };
+
+  // scrollX/scrollY are driven exclusively through these — the single
+  // writer that keeps the header/gutter transforms perfectly in step with
+  // real scroll position, whether that position is moved by the user, by
+  // the loop-jump correction, or by the snap-correction's rAF loop above
+  // (all of which go through the *same* real ScrollView, so they all
+  // arrive here the same way).
+  const onHScrollEvent = Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], {
+    useNativeDriver: false,
+    listener: handleHScroll,
+  });
+  const onVScrollEvent = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+    useNativeDriver: false,
+    listener: handleVScroll,
+  });
 
   return (
     <View style={styles.sheet}>
@@ -296,7 +290,7 @@ export function CalendarGrid() {
           ref={bodyHRef}
           horizontal
           showsHorizontalScrollIndicator={false}
-          onScroll={handleHScroll}
+          onScroll={onHScrollEvent}
           scrollEventThrottle={1}
           onMomentumScrollEnd={handleMomentumScrollEnd}
           onScrollEndDrag={handleScrollEndDrag}
@@ -307,7 +301,7 @@ export function CalendarGrid() {
             <Animated.ScrollView
               ref={bodyVRef}
               showsVerticalScrollIndicator={false}
-              onScroll={handleVScroll}
+              onScroll={onVScrollEvent}
               scrollEventThrottle={1}
               style={{ height: bodyHeight, width: totalWidth }}
             >
